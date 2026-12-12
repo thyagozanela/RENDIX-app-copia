@@ -22,7 +22,13 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "O RENDIX usa suas fotos apenas para personalizar o perfil do motorista."
+        }
+      ]
     ]
   }
 }

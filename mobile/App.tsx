@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as ImagePicker from 'expo-image-picker';
 import { printToFileAsync } from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { StatusBar } from 'expo-status-bar';
@@ -9,6 +10,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -50,6 +52,8 @@ const ENTRIES_KEY = '@rendix/entries';
 const GOAL_KEY = '@rendix/daily-goal';
 const WORK_LOGS_KEY = '@rendix/work-logs';
 const PROFILE_KEY = '@rendix/driver-profile';
+const INCOME_SOURCES_KEY = '@rendix/income-sources';
+const EXPENSE_SOURCES_KEY = '@rendix/expense-sources';
 const YELLOW = '#F5C400';
 const INCOME_SOURCES = ['Uber', '99', 'inDrive', 'Particular', 'Vai de Boa', 'Gorjetas'];
 const EXPENSE_SOURCES = ['Combustível', 'Alimentação', 'Pedágio', 'Estacionamento', 'Manutenção', 'Outros'];
@@ -187,6 +191,14 @@ export default function App() {
   const [profileName, setProfileName] = useState('');
   const [vehicle, setVehicle] = useState('');
   const [fuelType, setFuelType] = useState('');
+  const [profilePhoto, setProfilePhoto] = useState('');
+  const [incomeSources, setIncomeSources] = useState(INCOME_SOURCES);
+  const [expenseSources, setExpenseSources] = useState(EXPENSE_SOURCES);
+  const [incomeSourceInput, setIncomeSourceInput] = useState('');
+  const [expenseSourceInput, setExpenseSourceInput] = useState('');
+  const [editingIncomeSource, setEditingIncomeSource] = useState('');
+  const [editingExpenseSource, setEditingExpenseSource] = useState('');
+  const [sourceEditInput, setSourceEditInput] = useState('');
   const [goal, setGoal] = useState(300);
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<Tab>('home');
@@ -195,6 +207,7 @@ export default function App() {
   const [amount, setAmount] = useState('');
   const [source, setSource] = useState(INCOME_SOURCES[0]);
   const [note, setNote] = useState('');
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [goalInput, setGoalInput] = useState('300');
   const [workHoursInput, setWorkHoursInput] = useState('');
@@ -214,15 +227,30 @@ export default function App() {
   useEffect(() => {
     const loadData = async () => {
       try {
-        const [storedEntries, storedGoal, storedWorkLogs, storedProfile] = await Promise.all([
+        const [storedEntries, storedGoal, storedWorkLogs, storedProfile, storedIncomeSources, storedExpenseSources] = await Promise.all([
           AsyncStorage.getItem(ENTRIES_KEY),
           AsyncStorage.getItem(GOAL_KEY),
           AsyncStorage.getItem(WORK_LOGS_KEY),
           AsyncStorage.getItem(PROFILE_KEY),
+          AsyncStorage.getItem(INCOME_SOURCES_KEY),
+          AsyncStorage.getItem(EXPENSE_SOURCES_KEY),
         ]);
         if (storedEntries) {
           const parsed: unknown = JSON.parse(storedEntries);
-          if (Array.isArray(parsed)) setEntries(parsed as Entry[]);
+          if (Array.isArray(parsed)) {
+            const validEntries = parsed.filter((item): item is Entry => {
+              if (!item || typeof item !== 'object') return false;
+              const value = item as Record<string, unknown>;
+              return typeof value.id === 'string'
+                && (value.type === 'income' || value.type === 'expense')
+                && typeof value.amount === 'number'
+                && Number.isFinite(value.amount)
+                && typeof value.source === 'string'
+                && typeof value.note === 'string'
+                && typeof value.createdAt === 'string';
+            });
+            setEntries(validEntries);
+          }
         }
         if (storedGoal) {
           const parsedGoal = Number(storedGoal);
@@ -233,7 +261,17 @@ export default function App() {
         }
         if (storedWorkLogs) {
           const parsed: unknown = JSON.parse(storedWorkLogs);
-          if (Array.isArray(parsed)) setWorkLogs(parsed as WorkLog[]);
+          if (Array.isArray(parsed)) {
+            const validLogs = parsed.filter((item): item is WorkLog => {
+              if (!item || typeof item !== 'object') return false;
+              const value = item as Record<string, unknown>;
+              return typeof value.id === 'string'
+                && typeof value.date === 'string'
+                && typeof value.hours === 'number'
+                && typeof value.kilometers === 'number';
+            });
+            setWorkLogs(validLogs);
+          }
         }
         if (storedProfile) {
           const parsed: unknown = JSON.parse(storedProfile);
@@ -242,7 +280,16 @@ export default function App() {
             if (typeof profile.name === 'string') setProfileName(profile.name);
             if (typeof profile.vehicle === 'string') setVehicle(profile.vehicle);
             if (typeof profile.fuelType === 'string') setFuelType(profile.fuelType);
+            if (typeof profile.photo === 'string') setProfilePhoto(profile.photo);
           }
+        }
+        if (storedIncomeSources) {
+          const parsed: unknown = JSON.parse(storedIncomeSources);
+          if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => typeof item === 'string')) setIncomeSources(parsed);
+        }
+        if (storedExpenseSources) {
+          const parsed: unknown = JSON.parse(storedExpenseSources);
+          if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => typeof item === 'string')) setExpenseSources(parsed);
         }
       } catch {
         Alert.alert('Não foi possível carregar os dados', 'Tente fechar e abrir o aplicativo novamente.');
@@ -267,9 +314,20 @@ export default function App() {
 
   const openEntryModal = (type: EntryType) => {
     setEntryType(type);
-    setSource(type === 'income' ? INCOME_SOURCES[0] : EXPENSE_SOURCES[0]);
+    setEditingEntryId(null);
+    const sources = type === 'income' ? incomeSources : expenseSources;
+    setSource(sources[0] ?? '');
     setAmount('');
     setNote('');
+    setModalVisible(true);
+  };
+
+  const openEntryEditor = (entry: Entry) => {
+    setEditingEntryId(entry.id);
+    setEntryType(entry.type);
+    setSource(entry.source);
+    setAmount(String(entry.amount).replace('.', ','));
+    setNote(entry.note);
     setModalVisible(true);
   };
 
@@ -279,20 +337,28 @@ export default function App() {
       Alert.alert('Valor inválido', 'Informe um valor maior que zero.');
       return;
     }
-    const newEntry: Entry = {
-      id: `${Date.now()}`,
-      type: entryType,
-      amount: normalizedAmount,
-      source,
-      note: note.trim(),
-      createdAt: new Date().toISOString(),
-    };
-    const updated = [newEntry, ...entries];
+    let updated: Entry[];
+    if (editingEntryId) {
+      updated = entries.map((entry) => entry.id === editingEntryId
+        ? { ...entry, type: entryType, amount: normalizedAmount, source, note: note.trim() }
+        : entry);
+    } else {
+      const newEntry: Entry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        type: entryType,
+        amount: normalizedAmount,
+        source,
+        note: note.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      updated = [newEntry, ...entries];
+    }
     setSaving(true);
     try {
       await AsyncStorage.setItem(ENTRIES_KEY, JSON.stringify(updated));
       setEntries(updated);
       setModalVisible(false);
+      setEditingEntryId(null);
     } catch {
       Alert.alert('Não foi possível salvar', 'Confira o espaço disponível no aparelho e tente novamente.');
     } finally {
@@ -320,6 +386,7 @@ export default function App() {
       name: profileName.trim(),
       vehicle: vehicle.trim(),
       fuelType,
+      photo: profilePhoto,
     };
     try {
       await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
@@ -328,6 +395,108 @@ export default function App() {
       Alert.alert('Perfil atualizado', 'Suas informações foram salvas neste aparelho.');
     } catch {
       Alert.alert('Não foi possível salvar', 'Tente novamente.');
+    }
+  };
+
+  const pickProfilePhoto = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Permissão necessária', 'Autorize o acesso às fotos para escolher sua imagem de perfil.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+    if (!result.canceled && result.assets[0]) setProfilePhoto(result.assets[0].uri);
+  };
+
+  const addSource = async (type: EntryType) => {
+    const input = type === 'income' ? incomeSourceInput : expenseSourceInput;
+    const name = input.trim();
+    if (!name) return;
+    const current = type === 'income' ? incomeSources : expenseSources;
+    if (current.some((item) => item.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR'))) {
+      Alert.alert('Categoria existente', 'Essa categoria já está na sua lista.');
+      return;
+    }
+    const updated = [...current, name];
+    try {
+      await AsyncStorage.setItem(type === 'income' ? INCOME_SOURCES_KEY : EXPENSE_SOURCES_KEY, JSON.stringify(updated));
+      if (type === 'income') {
+        setIncomeSources(updated);
+        setIncomeSourceInput('');
+      } else {
+        setExpenseSources(updated);
+        setExpenseSourceInput('');
+      }
+    } catch {
+      Alert.alert('Não foi possível adicionar', 'Tente novamente.');
+    }
+  };
+
+  const removeSource = (type: EntryType, name: string) => {
+    const current = type === 'income' ? incomeSources : expenseSources;
+    if (current.length <= 1) {
+      Alert.alert('Categoria necessária', 'Mantenha pelo menos uma categoria disponível.');
+      return;
+    }
+    Alert.alert('Remover categoria?', `“${name}” deixará de aparecer nos novos lançamentos.`, [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Remover',
+        style: 'destructive',
+        onPress: () => {
+          const updated = current.filter((item) => item !== name);
+          void AsyncStorage.setItem(type === 'income' ? INCOME_SOURCES_KEY : EXPENSE_SOURCES_KEY, JSON.stringify(updated))
+            .then(() => {
+              if (type === 'income') setIncomeSources(updated);
+              else setExpenseSources(updated);
+            })
+            .catch(() => Alert.alert('Não foi possível remover', 'Tente novamente.'));
+        },
+      },
+    ]);
+  };
+
+  const startSourceEdit = (type: EntryType, name: string) => {
+    setSourceEditInput(name);
+    if (type === 'income') {
+      setEditingIncomeSource(name);
+      setEditingExpenseSource('');
+    } else {
+      setEditingExpenseSource(name);
+      setEditingIncomeSource('');
+    }
+  };
+
+  const saveSourceEdit = async (type: EntryType, oldName: string) => {
+    const name = sourceEditInput.trim();
+    if (!name) return;
+    const current = type === 'income' ? incomeSources : expenseSources;
+    if (current.some((item) => item !== oldName && item.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR'))) {
+      Alert.alert('Categoria existente', 'Escolha um nome diferente.');
+      return;
+    }
+    const updated = current.map((item) => item === oldName ? name : item);
+    const updatedEntries = entries.map((entry) => entry.type === type && entry.source === oldName
+      ? { ...entry, source: name }
+      : entry);
+    try {
+      await Promise.all([
+        AsyncStorage.setItem(type === 'income' ? INCOME_SOURCES_KEY : EXPENSE_SOURCES_KEY, JSON.stringify(updated)),
+        AsyncStorage.setItem(ENTRIES_KEY, JSON.stringify(updatedEntries)),
+      ]);
+      if (type === 'income') setIncomeSources(updated);
+      else setExpenseSources(updated);
+      setEntries(updatedEntries);
+      setEditingIncomeSource('');
+      setEditingExpenseSource('');
+      setSourceEditInput('');
+    } catch {
+      Alert.alert('Não foi possível alterar', 'Tente novamente.');
     }
   };
 
@@ -366,8 +535,35 @@ export default function App() {
     }
   };
 
+  const deleteWorkLog = () => {
+    Alert.alert('Excluir jornada de hoje?', 'Horas e quilômetros deste dia serão removidos.', [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Excluir',
+        style: 'destructive',
+        onPress: () => {
+          const updated = workLogs.filter((log) => new Date(log.date).toDateString() !== todayKey);
+          void AsyncStorage.setItem(WORK_LOGS_KEY, JSON.stringify(updated))
+            .then(() => {
+              setWorkLogs(updated);
+              setWorkHoursInput('');
+              setKilometersInput('');
+            })
+            .catch(() => Alert.alert('Não foi possível excluir', 'Tente novamente.'));
+        },
+      },
+    ]);
+  };
+
   const escapeCsv = (value: string | number) =>
     `"${String(value).replace(/"/g, '""')}"`;
+  const escapeHtml = (value: string | number) =>
+    String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
 
   const exportExcel = async () => {
     if (!FileSystem.documentDirectory) {
@@ -444,7 +640,7 @@ export default function App() {
           ${workLogs.map((log) => `<tr><td>${new Date(log.date).toLocaleDateString('pt-BR')}</td><td class="right">${log.hours.toLocaleString('pt-BR')} h</td><td class="right">${log.kilometers.toLocaleString('pt-BR')} km</td></tr>`).join('')}
           </tbody></table>
           <h2>Lançamentos</h2><table><thead><tr><th>Data</th><th>Tipo</th><th>Categoria</th><th class="right">Valor</th></tr></thead><tbody>
-          ${entries.map((entry) => `<tr><td>${new Date(entry.createdAt).toLocaleDateString('pt-BR')}</td><td>${entry.type === 'income' ? 'Ganho' : 'Despesa'}</td><td>${entry.source}</td><td class="right">${currency(entry.amount)}</td></tr>`).join('')}
+          ${entries.map((entry) => `<tr><td>${new Date(entry.createdAt).toLocaleDateString('pt-BR')}</td><td>${entry.type === 'income' ? 'Ganho' : 'Despesa'}</td><td>${escapeHtml(entry.source)}</td><td class="right">${currency(entry.amount)}</td></tr>`).join('')}
           </tbody></table>
         </body></html>`;
       const file = await printToFileAsync({ html });
@@ -477,7 +673,10 @@ export default function App() {
   };
 
   const weekStart = getWeekStart(now);
-  const weekEntries = entries.filter((entry) => new Date(entry.createdAt) >= weekStart);
+  const weekEntries = entries.filter((entry) => {
+    const date = new Date(entry.createdAt);
+    return date >= weekStart && date <= now;
+  });
   const monthEntries = entries.filter((entry) => {
     const date = new Date(entry.createdAt);
     return date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear();
@@ -510,7 +709,12 @@ export default function App() {
   const greeting = now.getHours() < 12 ? 'Bom dia' : now.getHours() < 18 ? 'Boa tarde' : 'Boa noite';
 
   const renderEntry = ({ item }: { item: Entry }) => (
-    <Pressable style={styles.entryRow} onLongPress={() => deleteEntry(item)}>
+    <Pressable
+      style={styles.entryRow}
+      onLongPress={() => deleteEntry(item)}
+      accessibilityRole="button"
+      accessibilityLabel={`Editar ou excluir ${item.source}`}
+    >
       <View style={[styles.entryGlyph, item.type === 'income' ? styles.incomeGlyph : styles.expenseGlyph]}>
         <Icon name={item.type === 'income' ? 'arrow-bottom-left' : 'arrow-top-right'} size={18} color={item.type === 'income' ? '#86D9A0' : '#F18C83'} />
       </View>
@@ -518,18 +722,44 @@ export default function App() {
         <Text style={styles.entrySource}>{item.source}</Text>
         <Text style={styles.entryMeta}>{item.note || new Date(item.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</Text>
       </View>
-      <Text style={[styles.entryAmount, item.type === 'income' ? styles.incomeText : styles.expenseText]}>
-        {item.type === 'income' ? '+' : '−'} {currency(item.amount)}
-      </Text>
+      <View style={styles.entryActions}>
+        <Text style={[styles.entryAmount, item.type === 'income' ? styles.incomeText : styles.expenseText]}>
+          {item.type === 'income' ? '+' : '−'} {currency(item.amount)}
+        </Text>
+        <View style={styles.entryActionRow}>
+          <Pressable
+            style={styles.entryIconButton}
+            hitSlop={6}
+            onPress={() => openEntryEditor(item)}
+            accessibilityRole="button"
+            accessibilityLabel="Editar lançamento"
+          >
+            <Icon name="pencil-outline" size={16} color="#D7D8D2" />
+          </Pressable>
+          <Pressable
+            style={styles.entryIconButton}
+            hitSlop={6}
+            onPress={() => deleteEntry(item)}
+            accessibilityRole="button"
+            accessibilityLabel="Excluir lançamento"
+          >
+            <Icon name="trash-can-outline" size={16} color="#F08D83" />
+          </Pressable>
+        </View>
+      </View>
     </Pressable>
   );
 
   const renderHome = () => (
     <>
       <View style={styles.welcomeRow}>
-        <View style={styles.welcomeIcon}>
-          <Icon name="account-outline" size={20} color={YELLOW} />
-        </View>
+        {profilePhoto ? (
+          <Image source={{ uri: profilePhoto }} style={styles.welcomeAvatar} />
+        ) : (
+          <View style={styles.welcomeIcon}>
+            <Icon name="account-outline" size={20} color={YELLOW} />
+          </View>
+        )}
         <View style={styles.welcomeText}>
           <Text style={styles.welcomeGreeting}>{greeting},</Text>
           <Text style={styles.welcomeName} numberOfLines={1}>{firstName || 'motorista'}</Text>
@@ -654,6 +884,16 @@ export default function App() {
             <Text style={styles.settingsTitle}>Jornada de hoje</Text>
             <Text style={styles.settingsDescription}>{hoursToday.toLocaleString('pt-BR')} h · {kilometersToday.toLocaleString('pt-BR')} km registrados</Text>
           </View>
+          {todayWorkLogs.length ? (
+            <Pressable
+              style={styles.entryIconButton}
+              onPress={deleteWorkLog}
+              accessibilityRole="button"
+              accessibilityLabel="Excluir jornada de hoje"
+            >
+              <Icon name="trash-can-outline" size={16} color="#F08D83" />
+            </Pressable>
+          ) : null}
         </View>
         <View style={styles.workInputGrid}>
           <View style={styles.workInputWrap}>
@@ -750,6 +990,26 @@ export default function App() {
           <View style={styles.goalIcon}><Icon name="account-star-outline" size={18} color={YELLOW} /></View>
           <View><Text style={styles.settingsTitle}>Perfil do motorista</Text><Text style={styles.settingsDescription}>Deixe o RENDIX com a sua cara</Text></View>
         </View>
+        <View style={styles.profilePhotoRow}>
+          {profilePhoto ? (
+            <Image source={{ uri: profilePhoto }} style={styles.profilePhoto} />
+          ) : (
+            <View style={styles.profilePhotoPlaceholder}>
+              <Icon name="account-outline" size={34} color={YELLOW} />
+            </View>
+          )}
+          <View style={styles.profilePhotoActions}>
+            <Pressable style={styles.photoButton} onPress={() => void pickProfilePhoto()}>
+              <Icon name="camera-outline" size={17} color="#11120F" />
+              <Text style={styles.photoButtonText}>{profilePhoto ? 'Alterar foto' : 'Adicionar foto'}</Text>
+            </Pressable>
+            {profilePhoto ? (
+              <Pressable style={styles.removePhotoButton} onPress={() => setProfilePhoto('')}>
+                <Text style={styles.removePhotoText}>Remover</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
         <Text style={styles.inputLabel}>SEU NOME</Text>
         <TextInput
           style={styles.profileInput}
@@ -809,6 +1069,74 @@ export default function App() {
       </View>
       <View style={styles.settingsCard}>
         <View style={styles.settingsHeading}>
+          <View style={styles.goalIcon}><Icon name="shape-plus-outline" size={18} color={YELLOW} /></View>
+          <View><Text style={styles.settingsTitle}>Categorias</Text><Text style={styles.settingsDescription}>Personalize onde seus ganhos e gastos aparecem</Text></View>
+        </View>
+        {(['income', 'expense'] as EntryType[]).map((type) => {
+          const sources = type === 'income' ? incomeSources : expenseSources;
+          const editingSource = type === 'income' ? editingIncomeSource : editingExpenseSource;
+          return (
+            <View key={type} style={styles.categorySection}>
+              <Text style={styles.categoryTitle}>{type === 'income' ? 'GANHOS' : 'DESPESAS'}</Text>
+              {sources.map((item) => (
+                <View key={item} style={styles.categoryRow}>
+                  {editingSource === item ? (
+                    <>
+                      <TextInput
+                        style={styles.categoryEditInput}
+                        value={sourceEditInput}
+                        onChangeText={setSourceEditInput}
+                        autoFocus
+                        returnKeyType="done"
+                        onSubmitEditing={() => void saveSourceEdit(type, item)}
+                      />
+                      <Pressable style={styles.categoryAction} onPress={() => void saveSourceEdit(type, item)}>
+                        <Icon name="check" size={17} color={YELLOW} />
+                      </Pressable>
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.categoryName} numberOfLines={1}>{item}</Text>
+                      <Pressable
+                        style={styles.categoryAction}
+                        onPress={() => startSourceEdit(type, item)}
+                        accessibilityLabel={`Editar ${item}`}
+                      >
+                        <Icon name="pencil-outline" size={16} color="#D7D8D2" />
+                      </Pressable>
+                    </>
+                  )}
+                  {editingSource !== item ? (
+                    <Pressable
+                      style={styles.categoryAction}
+                      onPress={() => removeSource(type, item)}
+                      accessibilityLabel={`Remover ${item}`}
+                    >
+                      <Icon name="trash-can-outline" size={16} color="#F08D83" />
+                    </Pressable>
+                  ) : null}
+                </View>
+              ))}
+              <View style={styles.categoryAddRow}>
+                <TextInput
+                  style={styles.categoryAddInput}
+                  value={type === 'income' ? incomeSourceInput : expenseSourceInput}
+                  onChangeText={type === 'income' ? setIncomeSourceInput : setExpenseSourceInput}
+                  placeholder="Nova categoria"
+                  placeholderTextColor="#676963"
+                  returnKeyType="done"
+                  onSubmitEditing={() => void addSource(type)}
+                />
+                <Pressable style={styles.categoryAddButton} onPress={() => void addSource(type)}>
+                  <Icon name="plus" size={18} color="#11120F" />
+                </Pressable>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+      <View style={styles.settingsCard}>
+        <View style={styles.settingsHeading}>
           <View style={styles.goalIcon}><Icon name="export-variant" size={18} color={YELLOW} /></View>
           <View><Text style={styles.settingsTitle}>Exportar dados</Text><Text style={styles.settingsDescription}>PDF ou planilha compatível com Excel</Text></View>
         </View>
@@ -851,7 +1179,9 @@ export default function App() {
           <Text style={styles.brandName}>RENDIX</Text>
         </View>
         <Pressable style={styles.profileButton} onPress={() => setTab('settings')}>
-          <Icon name="account-outline" size={20} color="#D8D9D3" />
+          {profilePhoto
+            ? <Image source={{ uri: profilePhoto }} style={styles.topProfilePhoto} />
+            : <Icon name="account-outline" size={20} color="#D8D9D3" />}
         </Pressable>
       </View>
       <ScrollView contentContainerStyle={[styles.content, isTablet && styles.contentTablet]} showsVerticalScrollIndicator={false}>
@@ -887,7 +1217,7 @@ export default function App() {
         </View>
       </View>
 
-      <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
+      <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => { setModalVisible(false); setEditingEntryId(null); }}>
         <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <Pressable style={styles.modalDismissArea} onPress={() => setModalVisible(false)} />
           <View style={styles.modalSheet}>
@@ -895,17 +1225,23 @@ export default function App() {
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalEyebrow}>NOVO REGISTRO</Text>
-                <Text style={styles.modalTitle}>{entryType === 'income' ? 'Adicionar ganho' : 'Adicionar despesa'}</Text>
+                <Text style={styles.modalTitle}>
+                  {editingEntryId
+                    ? 'Editar lançamento'
+                    : entryType === 'income'
+                      ? 'Adicionar ganho'
+                      : 'Adicionar despesa'}
+                </Text>
               </View>
-              <Pressable style={styles.closeButton} onPress={() => setModalVisible(false)}>
+              <Pressable style={styles.closeButton} onPress={() => { setModalVisible(false); setEditingEntryId(null); }}>
                 <Icon name="close" size={20} color="#C4C5BF" />
               </Pressable>
             </View>
             <View style={styles.typeSwitch}>
-              <Pressable style={[styles.typeOption, entryType === 'income' && styles.typeOptionActiveIncome]} onPress={() => { setEntryType('income'); setSource(INCOME_SOURCES[0]); }}>
+              <Pressable style={[styles.typeOption, entryType === 'income' && styles.typeOptionActiveIncome]} onPress={() => { setEntryType('income'); setSource(incomeSources[0] ?? ''); }}>
                 <Text style={[styles.typeOptionText, entryType === 'income' && styles.typeTextActiveIncome]}>Ganho</Text>
               </Pressable>
-              <Pressable style={[styles.typeOption, entryType === 'expense' && styles.typeOptionActiveExpense]} onPress={() => { setEntryType('expense'); setSource(EXPENSE_SOURCES[0]); }}>
+              <Pressable style={[styles.typeOption, entryType === 'expense' && styles.typeOptionActiveExpense]} onPress={() => { setEntryType('expense'); setSource(expenseSources[0] ?? ''); }}>
                 <Text style={[styles.typeOptionText, entryType === 'expense' && styles.typeTextActiveExpense]}>Despesa</Text>
               </Pressable>
             </View>
@@ -924,7 +1260,7 @@ export default function App() {
             </View>
             <Text style={styles.inputLabel}>CATEGORIA</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sourceList}>
-              {(entryType === 'income' ? INCOME_SOURCES : EXPENSE_SOURCES).map((option) => (
+              {(entryType === 'income' ? incomeSources : expenseSources).map((option) => (
                 <Pressable key={option} style={[styles.sourceChip, source === option && styles.sourceChipActive]} onPress={() => setSource(option)}>
                   <Text style={[styles.sourceChipText, source === option && styles.sourceChipTextActive]}>{option}</Text>
                 </Pressable>
@@ -940,7 +1276,9 @@ export default function App() {
               returnKeyType="done"
             />
             <Pressable style={[styles.submitButton, entryType === 'expense' && styles.submitButtonExpense, saving && styles.submitButtonDisabled]} onPress={() => void saveEntry()} disabled={saving}>
-              {saving ? <ActivityIndicator color="#10110E" /> : <Text style={styles.submitButtonText}>Salvar lançamento</Text>}
+              {saving
+                ? <ActivityIndicator color="#10110E" />
+                : <Text style={styles.submitButtonText}>{editingEntryId ? 'Salvar alterações' : 'Salvar lançamento'}</Text>}
             </Pressable>
           </View>
         </KeyboardAvoidingView>
@@ -957,6 +1295,7 @@ const styles = StyleSheet.create({
   brandMark: { width: 32, height: 32, borderRadius: 11, backgroundColor: YELLOW, alignItems: 'center', justifyContent: 'center', shadowColor: YELLOW, shadowOpacity: 0.22, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
   brandName: { color: '#F6F6F1', fontSize: 16, fontWeight: '900', letterSpacing: 1.5 },
   profileButton: { width: 38, height: 38, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#181916', borderWidth: 1, borderColor: '#272823' },
+  topProfilePhoto: { width: 36, height: 36, borderRadius: 18 },
   content: { width: '100%', paddingHorizontal: 20, paddingTop: 22, paddingBottom: 10 },
   contentTablet: { maxWidth: 1240, alignSelf: 'center', paddingHorizontal: 32, paddingTop: 30, paddingBottom: 20 },
   screenTransition: { width: '100%' },
@@ -966,6 +1305,7 @@ const styles = StyleSheet.create({
   dashboardSecondary: { flex: 0.9, minWidth: 0 },
   welcomeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 17 },
   welcomeIcon: { width: 42, height: 42, borderRadius: 15, backgroundColor: '#29271A', borderWidth: 1, borderColor: '#40391F', alignItems: 'center', justifyContent: 'center' },
+  welcomeAvatar: { width: 42, height: 42, borderRadius: 21, borderWidth: 2, borderColor: YELLOW },
   welcomeText: { flex: 1 },
   welcomeGreeting: { color: '#A5A79E', fontSize: 11, fontWeight: '600' },
   welcomeName: { color: '#F6F6F1', fontSize: 19, fontWeight: '800', letterSpacing: -0.3, marginTop: 1, textTransform: 'capitalize' },
@@ -1019,6 +1359,9 @@ const styles = StyleSheet.create({
   actionHint: { color: '#85877F', fontSize: 9, marginTop: 3 },
   listCard: { backgroundColor: '#151613', borderRadius: 18, borderWidth: 1, borderColor: '#272823', paddingHorizontal: 13 },
   entryRow: { minHeight: 64, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#282923' },
+  entryActions: { alignItems: 'flex-end', gap: 5, marginLeft: 8 },
+  entryActionRow: { flexDirection: 'row', gap: 3 },
+  entryIconButton: { width: 30, height: 30, borderRadius: 10, backgroundColor: '#242520', borderWidth: 1, borderColor: '#34352F', alignItems: 'center', justifyContent: 'center' },
   entryGlyph: { width: 36, height: 36, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   incomeGlyph: { backgroundColor: '#1C2A20' },
   expenseGlyph: { backgroundColor: '#2B201E' },
@@ -1087,6 +1430,14 @@ const styles = StyleSheet.create({
   settingsHeading: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 22 },
   settingsTitle: { color: '#F0F0EB', fontSize: 13, fontWeight: '700' },
   settingsDescription: { color: '#898B83', fontSize: 10, marginTop: 4 },
+  profilePhotoRow: { flexDirection: 'row', alignItems: 'center', gap: 16, marginBottom: 5 },
+  profilePhoto: { width: 82, height: 82, borderRadius: 41, borderWidth: 2, borderColor: YELLOW },
+  profilePhotoPlaceholder: { width: 82, height: 82, borderRadius: 41, backgroundColor: '#29271A', borderWidth: 1, borderColor: '#51451E', alignItems: 'center', justifyContent: 'center' },
+  profilePhotoActions: { flex: 1, gap: 8 },
+  photoButton: { height: 42, borderRadius: 13, backgroundColor: YELLOW, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  photoButtonText: { color: '#11120F', fontSize: 11, fontWeight: '800' },
+  removePhotoButton: { height: 34, borderRadius: 11, borderWidth: 1, borderColor: '#4A332F', alignItems: 'center', justifyContent: 'center' },
+  removePhotoText: { color: '#F08D83', fontSize: 10, fontWeight: '700' },
   inputLabel: { color: '#969890', fontSize: 9, fontWeight: '800', letterSpacing: 1.1, marginTop: 15, marginBottom: 8 },
   profileInput: { height: 49, borderRadius: 13, backgroundColor: '#10110F', borderWidth: 1, borderColor: '#33342D', paddingHorizontal: 13, color: '#F5F5EF', fontSize: 13, fontWeight: '600' },
   fuelOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -1094,6 +1445,15 @@ const styles = StyleSheet.create({
   fuelOptionActive: { backgroundColor: '#302B16', borderColor: '#8A7110' },
   fuelOptionText: { color: '#A3A49D', fontSize: 10, fontWeight: '600' },
   fuelOptionTextActive: { color: YELLOW, fontWeight: '800' },
+  categorySection: { marginBottom: 18 },
+  categoryTitle: { color: YELLOW, fontSize: 9, fontWeight: '800', letterSpacing: 1.2, marginBottom: 7 },
+  categoryRow: { minHeight: 46, flexDirection: 'row', alignItems: 'center', backgroundColor: '#10110F', borderWidth: 1, borderColor: '#30312B', borderRadius: 12, paddingHorizontal: 11, marginBottom: 7 },
+  categoryName: { flex: 1, color: '#EAEAE5', fontSize: 12, fontWeight: '700' },
+  categoryAction: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center', marginLeft: 4 },
+  categoryEditInput: { flex: 1, height: 38, color: '#F5F5EF', fontSize: 12, fontWeight: '700' },
+  categoryAddRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  categoryAddInput: { flex: 1, height: 44, borderRadius: 12, backgroundColor: '#10110F', borderWidth: 1, borderColor: '#30312B', paddingHorizontal: 12, color: '#F5F5EF', fontSize: 12 },
+  categoryAddButton: { width: 44, height: 44, borderRadius: 12, backgroundColor: YELLOW, alignItems: 'center', justifyContent: 'center' },
   moneyInputWrap: { height: 49, borderRadius: 13, backgroundColor: '#10110F', borderWidth: 1, borderColor: '#33342D', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13 },
   currencyPrefix: { color: YELLOW, fontSize: 14, fontWeight: '700', marginRight: 9 },
   moneyInput: { flex: 1, color: '#F5F5EF', fontSize: 15, fontWeight: '600' },
